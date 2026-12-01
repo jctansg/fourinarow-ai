@@ -34,17 +34,38 @@ const P=1;            /* the human */
 const A=2;            /* the AI */
 const EMPTY=0;
 
+/** Allocate a fresh COLS*ROWS board cell array filled with EMPTY.
+ * @returns {number[]} flat cell array, row-major */
 function newCells(){ return new Array(COLS*ROWS).fill(EMPTY); }
+/** Convert a (row, col) pair to a flat cells-array index (row-major).
+ * @param {number} r - row 0..ROWS-1
+ * @param {number} c - column 0..COLS-1
+ * @returns {number} flat index */
 function idx(r,c){ return r*COLS+c; }
+/** Flat cell index to row number.
+ * @param {number} i - flat index
+ * @returns {number} row 0..ROWS-1 */
 function rowOf(i){ return (i/COLS)|0; }
+/** Flat cell index to column number.
+ * @param {number} i - flat index
+ * @returns {number} column 0..COLS-1 */
 function colOf(i){ return i%COLS; }
 
-/* Column is playable iff its top cell is empty — gravity drops land on the lowest empty square. */
+/** Whether a disc can be dropped in column c — its top cell must be empty,
+ * * because gravity lands on the lowest empty square.
+ * * @param {number[]} cells - board
+ * * @param {number} c - column 0..COLS-1
+ * * @returns {boolean} false for out-of-range or full columns */
 function canDrop(cells,c){
   if(c<0||c>=COLS) return false;
   return cells[idx(0,c)]===EMPTY;
 }
 
+/** Drop a disc of `who` into column c; it lands on the lowest empty cell.
+ * @param {number[]} cells - board (mutated in place)
+ * @param {number} c - column 0..COLS-1
+ * @param {number} who - P (human) or A (AI)
+ * @returns {number} flat index of the landing cell, or -1 if column invalid/full */
 function drop(cells,c,who){
   if(c<0||c>=COLS) return -1;
   for(let r=ROWS-1;r>=0;r--){
@@ -54,24 +75,38 @@ function drop(cells,c,who){
   return -1;
 }
 
+/** Columns whose top cell is empty, left to right.
+ * @param {number[]} cells - board
+ * @returns {number[]} open column indices */
 function legalCols(cells){
   const out=[];
   for(let c=0;c<COLS;c++) if(cells[idx(0,c)]===EMPTY) out.push(c);
   return out;
 }
 
+/** Whether every column's top cell is occupied (board full / draw).
+ * @param {number[]} cells - board
+ * @returns {boolean} */
 function isFull(cells){
   for(let c=0;c<COLS;c++) if(cells[idx(0,c)]===EMPTY) return false;
   return true;
 }
 
+/** Count occupied cells on the board.
+ * @param {number[]} cells - board
+ * @returns {number} occupied-cell count */
 function cellCount(cells){
   let n=0;
   for(let i=0;i<cells.length;i++) if(cells[i]!==EMPTY) n++;
   return n;
 }
 
-/* Does the disc at (r,c) complete a line? Returns the four squares, or null. */
+/** If the disc at (r,c) completes a line of four in any of the 4 directions,
+ * * return those four flat indices; otherwise null.
+ * * @param {number[]} cells - board
+ * * @param {number} r - row of the disc
+ * * @param {number} c - column of the disc
+ * * @returns {number[]|null} the four winning cells, or null */
 function lineThrough(cells,r,c){
   const who=cells[idx(r,c)];
   if(!who) return null;
@@ -93,7 +128,9 @@ function lineThrough(cells,r,c){
   return null;
 }
 
-/* Scan the whole board (used after loads / for tests). */
+/** Scan the whole board for any completed line (used after loads / for tests).
+ * @param {number[]} cells - board
+ * @returns {{who:number,line:number[]}|null} first win found, else null */
 function findWin(cells){
   for(let r=0;r<ROWS;r++){
     for(let c=0;c<COLS;c++){
@@ -105,7 +142,11 @@ function findWin(cells){
   return null;
 }
 
-/* Columns that immediately make four for `who`. */
+/** Columns where `who` would complete four on the next drop — tries each open
+ * * column on a scratch write and rolls it back.
+ * * @param {number[]} cells - board
+ * * @param {number} who - side to test (P or A)
+ * * @returns {number[]} winning column indices */
 function winningCols(cells,who){
   const out=[];
   const open=legalCols(cells);
@@ -124,6 +165,8 @@ function winningCols(cells,who){
 /* ---------- evaluation for the local search ---------- */
 const WINDOWS=(function(){
   const out=[];
+  /** Append a 4-cell window (as flat indices) to WINDOWS, given as [r,c] pairs.
+   * @param {number[][]} cellsList - four [row,col] pairs */
   const push=function(cellsList){
     if(cellsList.length===4) out.push(cellsList.map(function(p){ return idx(p[0],p[1]); }));
   };
@@ -137,6 +180,11 @@ const WINDOWS=(function(){
    separate 2s, so the AI is pushed toward completing lines. */
 const WEIGHT=[0,1,9,60,0];
 
+/** Static board score from `me`'s perspective: per-window disc counts weighted
+ * * exponentially (WEIGHT), plus a centre-column bonus.
+ * * @param {number[]} cells - board
+ * * @param {number} me - side being evaluated (P or A)
+ * * @returns {number} score; positive favours `me` */
 function evaluate(cells,me){
   const opp=3-me;
   let score=0;
@@ -161,13 +209,25 @@ function evaluate(cells,me){
   return score;
 }
 
-/* Search near the centre first (centre columns win more often), which also lets
-   alpha-beta prune earlier. */
+/** Order columns centre-first: centre columns win more often and let alpha-beta
+ * * prune earlier. Returns a sorted copy; input is not mutated.
+ * * @param {number[]} cols - column indices
+ * * @returns {number[]} centre-first ordering */
 function centreOrder(cols){
   const order=[3,2,4,1,5,0,6];
   return cols.slice().sort(function(a,b){ return order.indexOf(a)-order.indexOf(b); });
 }
 
+/** Negamax alpha-beta search over legal drops. Returns win/loss sentinels
+ * * (~±90000, offset by depth to prefer faster wins / slower losses) or the
+ * * static eval at depth 0 or a full board. Board mutations are rolled back.
+ * * @param {number[]} cells - board
+ * * @param {number} depth - plies of search remaining
+ * * @param {number} alpha - alpha-beta lower bound
+ * * @param {number} beta - alpha-beta upper bound
+ * * @param {number} who - side to move at this node
+ * * @param {number} me - the side the score is relative to
+ * * @returns {number} score from `me`'s perspective */
 function search(cells,depth,alpha,beta,who,me){
   /* Scores far outside the eval range are win/loss sentinels; +depth prefers
      faster wins and slower losses under negamax. */
@@ -195,6 +255,13 @@ function search(cells,depth,alpha,beta,who,me){
   return best;
 }
 
+/** Pick the local engine's column: take an immediate win, block the opponent's,
+ * * force the move when only one column is open, else negamax-search every move
+ * * and randomly break ties among equal-best columns for variety.
+ * * @param {number[]} cells - board
+ * * @param {number} who - side to move (A)
+ * * @param {number} [depth=5] - search depth
+ * * @returns {number} column 0..6, or -1 when the board is full */
 function localMove(cells,who,depth){
   const d=depth||5;
   const me=who, opp=3-who;
@@ -228,6 +295,9 @@ function localMove(cells,who,depth){
 }
 
 /* ---------- model helpers (pure) ---------- */
+/** Render the board as ASCII rows for the model prompt (X=human, O=AI, .=empty).
+ * @param {number[]} cells - board
+ * @returns {string} multi-line board text with a column-number footer */
 function boardText(cells){
   const rows=[];
   for(let r=0;r<ROWS;r++){
@@ -242,7 +312,11 @@ function boardText(cells){
   return rows.join('\n');
 }
 
-/* Accepts "3", "COLUMN 3" or letter "C" — models often answer with letters. */
+/** Parse a model's move reply into a legal open column. Accepts "3",
+ * * "COLUMN 3" or letter "C" — models often answer with letters.
+ * * @param {*} value - raw move value from the model
+ * * @param {number[]} cells - board (for the canDrop check)
+ * * @returns {number} column 0..6, or -1 when unparsable or closed */
 function matchLegalCol(value,cells){
   const s=String(value==null?'':value).trim().toUpperCase();
   let c=-1;
@@ -265,29 +339,53 @@ function matchLegalCol(value,cells){
 /* ------------------------------------------------------------------ *
  * Config (same conventions as the other aikit tools)
  * ------------------------------------------------------------------ */
+/** querySelector shortcut scoped to a root element.
+ * @param {string} s - CSS selector
+ * @param {ParentNode} [r] - root, defaults to document
+ * @returns {Element|null} first match */
 const $=(s,r)=>(r||document).querySelector(s);
+/** querySelectorAll shortcut returning an array.
+ * @param {string} s - CSS selector
+ * @param {ParentNode} [r] - root, defaults to document
+ * @returns {Element[]} all matches */
 const $$=(s,r)=>Array.from((r||document).querySelectorAll(s));
+/** HTML-escape a value for safe interpolation into markup.
+ * @param {*} s - value to escape (null/undefined become empty)
+ * @returns {string} escaped string */
 const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+/** Promise that resolves after `ms` milliseconds.
+ * @param {number} ms - delay
+ * @returns {Promise<void>} */
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 
 const LS_KEY='fourinarow-ai';
 const DEFAULT_CFG={baseUrl:'',apiKey:'',model:'',temperature:0.2};
 const S={cfg:Object.assign({},DEFAULT_CFG)};
 
+/** Persist S.cfg to localStorage under LS_KEY (best-effort; storage failures ignored).
+ * Side effect: writes localStorage. */
 function saveCfg(){ try{ localStorage.setItem(LS_KEY,JSON.stringify({cfg:S.cfg})); }catch(e){} }
+/** Restore S.cfg from localStorage, merged over DEFAULT_CFG; missing or invalid
+ * * data silently leaves the defaults. Side effect: mutates S.cfg. */
 function loadCfg(){
   let d=null;
   try{ d=JSON.parse(localStorage.getItem(LS_KEY)||'null'); }catch(e){ d=null; }
   if(d && d.cfg) S.cfg=Object.assign({},DEFAULT_CFG,d.cfg);
 }
-/* apiKey is only mandatory for api.openai.com; self-hosted gateways may be open. */
+/** Whether an AI opponent can be used: base URL and model are set, and an API key
+ * * is present unless the endpoint is not api.openai.com (self-hosted gateways
+ * * may be open).
+ * * @returns {boolean} */
 function modelReady(){
   const c=S.cfg;
   if(!String(c.baseUrl||'').trim() || !String(c.model||'').trim()) return false;
   if(c.apiKey && c.apiKey.trim()) return true;
   return !/api\.openai\.com/i.test(c.baseUrl);
 }
-/* Tolerant endpoint normalisation: accepts bare hosts, /v1 roots and full paths. */
+/** Normalize a user-pasted base URL into a .../chat/completions endpoint.
+ * * Accepts bare hosts, /v1 roots or full paths; returns '' for empty input.
+ * * @param {string} raw - configured baseUrl
+ * * @returns {string} absolute completions URL, or '' */
 function resolveEndpoint(raw){
   let u=String(raw||'').trim().replace(/\s+/g,'');
   if(!u) return '';
@@ -296,14 +394,22 @@ function resolveEndpoint(raw){
   if(/\/v\d+[a-z0-9]*$/i.test(u)) return u+'/chat/completions';
   return u+'/v1/chat/completions';
 }
+/** Derive the endpoint's /models listing URL from the configured base URL.
+ * @returns {string} models-list URL */
 function modelsEndpoint(){ return resolveEndpoint(S.cfg.baseUrl).replace(/\/chat\/completions$/i,'')+'/models'; }
+/** JSON content-type headers plus a Bearer Authorization header when an API key is set.
+ * @param {object} cfg - settings record ({apiKey})
+ * @returns {object} headers map */
 function authHeaders(cfg){
   const h={'Content-Type':'application/json'};
   if(cfg.apiKey && cfg.apiKey.trim()) h.Authorization='Bearer '+cfg.apiKey.trim();
   return h;
 }
-/* fetch rejects with TypeError on network failure and AbortError on timeout —
-   map both to friendly messages before the generic fallback. */
+/** Map a fetch failure to a localized user message: AbortError→timeout,
+ * * err.status→its message, TypeError→unreachable (CORS/network), else
+ * * err.message or the generic error.
+ * * @param {*} err - thrown error
+ * * @returns {string} localized message */
 function describeFetchError(err){
   if(err && err.name==='AbortError') return t('err.timeout');
   if(err && err.status) return err.message;
@@ -311,6 +417,12 @@ function describeFetchError(err){
   return (err && err.message) || t('err.generic');
 }
 
+/** POST a chat completion to the configured endpoint with a 25 s abort timeout.
+ * @param {Array} messages - OpenAI-style message list
+ * @param {object} [opts] - {temperature, maxTokens} overrides
+ * @returns {Promise<string>} assistant message content (trimmed)
+ * @throws {Error} localized errors for missing endpoint, HTTP failure,
+ *         non-JSON response, or an empty reply */
 async function chat(messages,opts){
   opts=opts||{};
   const url=resolveEndpoint(S.cfg.baseUrl);
@@ -379,6 +491,9 @@ let aiTimer=null;
 /* ------------------------------------------------------------------ *
  * Rendering
  * ------------------------------------------------------------------ */
+/** Rebuild the column-arrow buttons (one per column). Side effect: writes
+ * * #arrows.innerHTML; arrows are disabled unless phase is 'play' and the
+ * * column is not full. */
 function renderArrows(){
   const locked=G.phase!=='play';
   const out=[];
@@ -391,6 +506,9 @@ function renderArrows(){
   $('#arrows').innerHTML=out.join('');
 }
 
+/** Rebuild the 7×6 cell grid with win/last-move classes and ARIA labels.
+ * * Side effects: writes #grid7.innerHTML, toggles #frame.done, and resets
+ * * G.last so the drop animation only plays once. */
 function renderGrid(){
   const winSet={};
   if(G.win) G.win.forEach(function(i){ winSet[i]=1; });
@@ -417,6 +535,8 @@ function renderGrid(){
   G.last=-1;   /* the drop animation is one-shot: later renders (hover, status) must not replay it */
 }
 
+/** Update the turn chip/subtitle/dot, the AI note/thought line, the board-meta
+ * * label and the undo button for the current phase. Side effect: DOM writes. */
 function renderStatus(){
   const dot=$('#turnDot'), chip=$('#turnChip'), sub=$('#turnSub');
   const plies=G.history.length;
@@ -447,6 +567,7 @@ function renderStatus(){
   $('#undoBtn').disabled=!G.history.length;
 }
 
+/** Full repaint: arrows, grid, status, then hover ghost preview. */
 function render(){
   renderArrows();
   renderGrid();
@@ -457,6 +578,8 @@ function render(){
 /* ------------------------------------------------------------------ *
  * Play
  * ------------------------------------------------------------------ */
+/** Toggle .live/.ghost classes on grid cells for the hovered column; the ghost
+ * * marks the square the disc would land on. Side effect: classList writes. */
 function paintHover(){
   const col=G.hover;
   const active=col>=0 && G.phase==='play' && !G.win && canDrop(G.cells,col);
@@ -473,6 +596,9 @@ function paintHover(){
   });
 }
 
+/** Set the hovered column (or -1 to clear) and repaint arrows + hover ghosts.
+ * * No-op when the value is unchanged.
+ * * @param {number} c - column 0..6 or -1 */
 function setHover(c){
   if(G.hover===c) return;
   G.hover=c;
@@ -480,6 +606,9 @@ function setHover(c){
   paintHover();
 }
 
+/** Handle the human dropping a disc in column c: validate phase/column, apply
+ * * the drop, check for a win or draw, then hand off to the AI. Early-returns on
+ * * full columns or a finished game. */
 function humanDrop(c){
   if(G.phase!=='play') return;
   if(c<0||c>=COLS) return;
@@ -499,6 +628,8 @@ function humanDrop(c){
   beginAI();
 }
 
+/** Switch to the 'busy' phase and schedule aiTurn after a 480 ms delay so the
+ * * UI shows "AI thinking" first. Side effect: sets aiTimer. */
 function beginAI(){
   G.phase='busy';
   G.busy=true;
@@ -509,6 +640,10 @@ function beginAI(){
   aiTimer=setTimeout(function(){ aiTurn(); },480);
 }
 
+/** Run the AI's move: ask the model when configured (each reply validated
+ * * against open columns, up to 3 re-asks), otherwise fall back to
+ * * localMove(…,8). Applies the drop, checks win/draw, and warns the human when
+ * * the AI's move left them an immediate winning column. */
 async function aiTurn(){
   if(G.phase!=='busy') return;
   let c=-1, note='';
@@ -554,6 +689,10 @@ async function aiTurn(){
   if(humanWin.length) toast(t('toast.humanWin',{n:humanWin[0]+1}));
 }
 
+/** Close the game: set phase/winner/winning cells, repaint, fill the end
+ * * dialog texts, show it and move focus to its close button.
+ * * @param {number} wonBy - P, A, or 0 for a draw
+ * * @param {number[]|null} line - flat indices of the winning four, if any */
 function endGame(wonBy,line){
   clearTimeout(aiTimer);
   G.phase='over';
@@ -575,6 +714,9 @@ function endGame(wonBy,line){
   $('#endClose').focus();
 }
 
+/** Undo back to the human's previous move: pop history until a P disc is
+ * * removed (a guard of 4 pops caps the loop against corrupted history), clear
+ * * game-over state and repaint. */
 function undo(){
   clearTimeout(aiTimer);
   if(!G.history.length){ toast(t('toast.nothingUndo')); return; }
@@ -599,10 +741,16 @@ function undo(){
   toast(t('toast.undone'));
 }
 
+/** Mark the pressed pick button inside a row via aria-pressed (colour and
+ * * first-drop selectors).
+ * * @param {string} rowSel - selector of the button row
+ * * @param {Element} btn - the chosen button element */
 function setPick(rowSel,btn){
   $$(rowSel+' .pickBtn').forEach(function(b){ b.setAttribute('aria-pressed', b===btn?'true':'false'); });
 }
 
+/** Reset all game state to the start screen: fresh board, cleared history and
+ * * thoughts, restored pick selections, and the start overlay shown. */
 function showStart(){
   clearTimeout(aiTimer);
   G.started=false;
@@ -626,6 +774,8 @@ function showStart(){
   $('#startBtn').focus();
 }
 
+/** Read the chosen colour and first-drop from the pick rows, hide the start
+ * * overlay, enter 'play' phase, and let the AI open when it moves first. */
 function startGame(){
   const colour=$('#colourRow [aria-pressed="true"]');
   const first=$('#firstRow [aria-pressed="true"]');
@@ -650,6 +800,9 @@ const AI_SYSTEM=[
   'Reply with one JSON object and nothing else: {"move":<column 1-7>,"thought":"<12 words at most>"}'
 ].join('\n');
 
+/** Build the user prompt for the model: ASCII board, open columns, columns
+ * * where the human would make four next, and the required JSON reply format.
+ * * @returns {string} prompt text */
 function aiPrompt(){
   const open=legalCols(G.cells).map(function(c){ return c+1; });
   const humanThreats=winningCols(G.cells,P).map(function(c){ return c+1; });
@@ -664,6 +817,12 @@ function aiPrompt(){
   ].join('\n');
 }
 
+/** Tolerantly parse a model reply into {move, thought}: brace-matched JSON
+ * * (nested braces inside "thought" can't end the scan early), accepts
+ * * move/column/col keys, and falls back to the first bare digit 1-7.
+ * * @param {*} raw - raw model reply
+ * * @returns {{move:string,thought:string}} parsed move ('' when absent) and
+ *         a thought capped at 160 chars */
 function parseMoveReply(raw){
   const s=String(raw||'').replace(/```(?:json)?/gi,'');
   let obj=null;
@@ -688,6 +847,10 @@ function parseMoveReply(raw){
   return {move:String(move==null?'':move),thought:String(thought).slice(0,160)};
 }
 
+/** Ask the model for a column, re-asking up to 3 times when the reply is
+ * * illegal (the refusal is fed back so the model can self-correct).
+ * * @returns {Promise<{c:number,thought:string}|null>} legal column + thought,
+ *         or null when all attempts fail */
 async function requestModelMove(){
   const msgs=[
     {role:'system',content:AI_SYSTEM+AI_LANG_NOTE},
@@ -715,6 +878,10 @@ async function requestModelMove(){
  * Toast & settings
  * ------------------------------------------------------------------ */
 let toastTimer=null;
+/** Show a transient toast message.
+ * * @param {string} msg - message text
+ * * @param {number} [ms=2600] - visible duration
+ * * Side effect: #toast text/class; resets toastTimer */
 function toast(msg,ms){
   const el=$('#toast');
   el.textContent=msg;
@@ -723,6 +890,8 @@ function toast(msg,ms){
   toastTimer=setTimeout(function(){ el.classList.remove('show'); },ms||2600);
 }
 
+/** Refresh the status pill, badges and AI info line from modelReady()/S.cfg.
+ * * Side effect: DOM writes. */
 function syncAiLabels(){
   const ready=modelReady();
   const name=ready ? String(S.cfg.model||'AI') : t('ai.statusLocal');
@@ -737,6 +906,8 @@ function syncAiLabels(){
     : t('ai.lineLocal');
 }
 
+/** Populate the settings sheet from S.cfg, reset test/model-chip state, then
+ * * show the sheet. Side effect: DOM writes. */
 function openSettings(){
   $('#cfgUrl').value=S.cfg.baseUrl||'';
   $('#cfgKey').value=S.cfg.apiKey||'';
@@ -752,8 +923,11 @@ function openSettings(){
   $('#toggleKey').textContent=t('settings.show');
   $('#settingsSheet').hidden=false;
 }
+/** Hide the settings sheet. Side effect: DOM write. */
 function closeSettings(){ $('#settingsSheet').hidden=true; }
 
+/** Read the settings form into S.cfg, persist it, refresh labels, close the
+ * * sheet and toast the outcome (model name when ready, else local engine). */
 function saveSettings(){
   S.cfg={
     baseUrl:$('#cfgUrl').value.trim()||DEFAULT_CFG.baseUrl,
@@ -767,6 +941,9 @@ function saveSettings(){
   toast(modelReady() ? t('toast.savedAI',{model:S.cfg.model}) : t('toast.savedLocal'));
 }
 
+/** Send a trivial "ready" prompt using the form's unsaved config to verify
+ * * the endpoint; S.cfg is swapped in for the call and restored afterwards so
+ * * an unsaved test never leaks into live state. */
 async function testConnection(){
   const btn=$('#testConn'), out=$('#testResult');
   const cfg={baseUrl:$('#cfgUrl').value.trim(),apiKey:$('#cfgKey').value,model:$('#cfgModel').value.trim(),temperature:0.2};
@@ -793,6 +970,8 @@ async function testConnection(){
   }
 }
 
+/** GET the endpoint's /models list and render up to 60 model ids as clickable
+ * * chips that fill the model field when tapped. */
 async function fetchModels(){
   const btn=$('#fetchModels'), box=$('#modelChips');
   btn.disabled=true;
@@ -815,6 +994,9 @@ async function fetchModels(){
 /* ------------------------------------------------------------------ *
  * Wiring & boot
  * ------------------------------------------------------------------ */
+/** Attach all event listeners: settings/AI buttons, pick rows, arrow and grid
+ * * clicks and hover, keyboard shortcuts (1-7 drop, U undo, Esc close), the
+ * * settings form, and the end dialog. */
 function wire(){
   $('#settingsBtn').onclick=openSettings;
   $('#connectBtn').onclick=openSettings;
@@ -900,6 +1082,7 @@ showStart();
     const langFull = langBtn.querySelector('.lang-full');
     const langCode = langBtn.querySelector('.lang-code');
     const curFile = location.pathname.split('/').pop() || 'index.html';
+    /** Highlight the current language file in the menu and sync the button label. */
     const markLang = () => {
       langItems.forEach(li => {
         const on = li.dataset.value === curFile;
@@ -907,6 +1090,7 @@ showStart();
         if (on) { langFull.textContent = li.dataset.full; langCode.textContent = li.dataset.code; }
       });
     };
+    /** Close the language dropdown and reset aria-expanded. */
     const closeLang = () => { langMenu.hidden = true; langBtn.setAttribute('aria-expanded', 'false'); };
     markLang();
     langBtn.addEventListener('click', e => {
@@ -921,6 +1105,9 @@ showStart();
   }
 
   /* ---------- Share ---------- */
+  /** Share the page via navigator.share, falling back to copying the URL to the
+   * * clipboard with a toast when the Web Share API is unavailable or cancelled
+   * * silently on user abort. */
   const sharePage = async () => {
     const data = { title: document.title, url: location.href };
     try {
@@ -941,6 +1128,7 @@ showStart();
   const contactForm = document.getElementById('contactForm');
   const contactStatus = document.getElementById('contactStatus');
   const cfSend = document.getElementById('cfSend');
+  /** Hide the contact dialog. */
   const closeContact = () => { if (contactSheet) contactSheet.hidden = true; };
   document.querySelectorAll('[data-contact-open]').forEach(btn => btn.addEventListener('click', () => {
     if (!contactSheet) return;
@@ -955,6 +1143,9 @@ showStart();
   if (contactForm) contactForm.addEventListener('submit', async ev => {
     ev.preventDefault();
     if (cfSend.disabled) return;
+    /** Show an inline success/error status line in the contact form.
+     * @param {string} msg - status text
+     * @param {boolean} ok - true for success styling, false for error */
     const status = (msg, ok) => {
       contactStatus.hidden = false;
       contactStatus.textContent = msg;
